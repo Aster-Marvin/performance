@@ -112,6 +112,10 @@ def save_prompts_for_benchmark(output_file: str = "prompts/benchmark_prompts.jso
         "ctx_8k": {"input_tokens": 8192, "output_tokens": 10, "desc": "8K context TTFT"},
         "ctx_16k": {"input_tokens": 16384, "output_tokens": 10, "desc": "16K context TTFT"},
         "ctx_32k": {"input_tokens": 32768, "output_tokens": 10, "desc": "32K context TTFT"},
+        # Memory bandwidth tests (minimal input + long output for pure decoding)
+        "minimal_512out": {"input_tokens": 10, "output_tokens": 512, "desc": "Memory BW: 10in/512out"},
+        "minimal_1024out": {"input_tokens": 10, "output_tokens": 1024, "desc": "Memory BW: 10in/1024out"},
+        "minimal_2048out": {"input_tokens": 10, "output_tokens": 2048, "desc": "Memory BW: 10in/2048out"},
     }
     
     results = {}
