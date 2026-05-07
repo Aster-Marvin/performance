@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
-04_benchmark_concurrent_v2.py
+04_benchmark_concurrent_v3.py
 Concurrent throughput benchmark for M50
 
-Changes:
-- Fetch model info from /props API
-- Fix token counting using tokens_predicted
-- Add concurrent warmup before formal test
+Changes from v2:
+- Capture both client E2E timings AND server-side timings from response
+- Compare wall-clock vs server-reported metrics to quantify HTTP overhead
 """
 
 import argparse
@@ -37,15 +36,21 @@ def get_model_info(url: str) -> dict:
         return {"model_name": "unknown", "error": str(e)}
 
 
-def send_request(url: str, prompt: str, n_predict: int, client_id: int = 0) -> Dict:
-    """Send a single blocking request and measure timing."""
+def send_request_with_dual_timings(url: str, prompt: str, n_predict: int, client_id: int = 0) -> Dict:
+    """
+    Send request and capture BOTH client E2E and server timings.
+    Uses non-streaming mode to get complete server timings.
+    """
     payload = {
         "prompt": prompt,
         "n_predict": n_predict,
         "temperature": 0.0,
-        "stream": False,
+        "stream": False,  # NON-STREAMING to get complete timings
     }
-    t0 = time.perf_counter()
+    
+    # Client-side start time (includes HTTP overhead)
+    client_t0 = time.perf_counter()
+    
     try:
         resp = requests.post(
             f"{url}/completion",
@@ -53,29 +58,60 @@ def send_request(url: str, prompt: str, n_predict: int, client_id: int = 0) -> D
             timeout=300,
         )
         resp.raise_for_status()
-        t1 = time.perf_counter()
-        data = resp.json()
         
-        # FIXED: Use tokens_predicted for actual generated token count
-        generated = data.get("tokens_predicted", 0)
+        # Client-side end time (after receiving full response)
+        client_t1 = time.perf_counter()
+        
+        data = resp.json()
         content = data.get("content", "")
-        # Fallback: rough estimation from content length
-        if generated == 0 and content:
-            generated = max(len(content) // 4, n_predict)
+        
+        # Extract server-side timings from response
+        timings = data.get('timings', {})
+        
+        # Server-side metrics (pure compute, no HTTP overhead)
+        server_prompt_n = timings.get('prompt_n', 0)        # Input tokens processed
+        server_prompt_ms = timings.get('prompt_ms', 0)      # TTFT (server-side)
+        server_predicted_n = timings.get('predicted_n', 0)  # Output tokens generated
+        server_predicted_ms = timings.get('predicted_ms', 0) # Decode time
+        
+        # Fallback: estimate from content if timings missing
+        if server_prompt_n == 0:
+            server_prompt_n = len(prompt) // 4  # rough estimate
+        if server_predicted_n == 0 and content:
+            server_predicted_n = max(len(content) // 4, n_predict)
+        
+        # Calculate derived metrics
+        client_wall_ms = (client_t1 - client_t0) * 1000
+        http_overhead_ms = client_wall_ms - server_prompt_ms - server_predicted_ms if server_prompt_ms > 0 else 0
+        
+        # Server-side throughput calculations
+        server_prefill_tps = (server_prompt_n / server_prompt_ms * 1000) if server_prompt_ms > 0 else 0
+        server_decode_tps = ((server_predicted_n - 1) / server_predicted_ms * 1000) if server_predicted_ms > 0 and server_predicted_n > 1 else 0
         
         return {
             "client_id": client_id,
-            "wall_time_ms": round((t1 - t0) * 1000, 3),
             "success": True,
-            "tokens_generated": generated,
+            # Client E2E metrics (includes HTTP/network overhead)
+            "client_wall_ms": round(client_wall_ms, 3),
+            # Server pure compute metrics
+            "server_prompt_n": server_prompt_n,
+            "server_prompt_ms": round(server_prompt_ms, 3),
+            "server_predicted_n": server_predicted_n,
+            "server_predicted_ms": round(server_predicted_ms, 3),
+            # Derived comparison metrics
+            "http_overhead_ms": round(http_overhead_ms, 3),
+            "http_overhead_pct": round(http_overhead_ms / client_wall_ms * 100, 1) if client_wall_ms > 0 else 0,
+            # Throughput calculations
+            "server_prefill_tps": round(server_prefill_tps, 2),
+            "server_decode_tps": round(server_decode_tps, 2),
             "content_length": len(content),
         }
     except Exception as e:
-        t1 = time.perf_counter()
+        client_t1 = time.perf_counter()
         return {
             "client_id": client_id,
-            "wall_time_ms": round((t1 - t0) * 1000, 3),
             "success": False,
+            "client_wall_ms": round((client_t1 - client_t0) * 1000, 3),
             "error": str(e),
         }
 
@@ -88,15 +124,15 @@ def run_concurrent_test(
     total_requests: int,
     do_warmup: bool = True,
 ) -> Dict:
-    """Run concurrent load test with optional warmup."""
+    """Run concurrent load test with dual timing capture."""
     print(f"\n  Concurrency={concurrency}, TotalRequests={total_requests}, Output={n_predict}")
     
-    # NEW: Concurrent warmup before formal test
+    # Concurrent warmup
     if do_warmup and concurrency > 1:
         print(f"  Warming up with {concurrency} concurrent requests...")
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as executor:
             futures = [
-                executor.submit(send_request, url, prompt, n_predict, i)
+                executor.submit(send_request_with_dual_timings, url, prompt, n_predict, i)
                 for i in range(concurrency)
             ]
             concurrent.futures.wait(futures)
@@ -109,7 +145,7 @@ def run_concurrent_test(
     with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as executor:
         futures = []
         for i in range(total_requests):
-            future = executor.submit(send_request, url, prompt, n_predict, i)
+            future = executor.submit(send_request_with_dual_timings, url, prompt, n_predict, i)
             futures.append(future)
         
         for future in concurrent.futures.as_completed(futures):
@@ -134,12 +170,19 @@ def run_concurrent_test(
             "error": "All requests failed",
         }
     
-    latencies = [r["wall_time_ms"] for r in success_results]
-    total_tokens = sum(r.get("tokens_generated", n_predict) for r in success_results)
+    # Aggregate client E2E latencies
+    client_latencies = [r["client_wall_ms"] for r in success_results]
+    
+    # Aggregate server-side metrics
+    server_ttft_vals = [r["server_prompt_ms"] for r in success_results]
+    server_decode_vals = [r["server_decode_tps"] for r in success_results if r.get("server_decode_tps", 0) > 0]
+    http_overhead_vals = [r["http_overhead_ms"] for r in success_results]
+    
+    # Total tokens (prefer server-reported count)
+    total_tokens = sum(r.get("server_predicted_n", n_predict) for r in success_results)
     if total_tokens == 0:
         total_tokens = len(success_results) * n_predict
     
-    # Calculate throughput and latency stats
     agg = {
         "concurrency": concurrency,
         "total_requests": total_requests,
@@ -150,35 +193,54 @@ def run_concurrent_test(
         "wall_duration_sec": round(wall_duration, 3),
         "total_tokens_generated": total_tokens,
         "throughput_tps": round(total_tokens / wall_duration, 2),
-        "latency_ms": {
-            "mean": round(statistics.mean(latencies), 3),
-            "median": round(statistics.median(latencies), 3),
-            "min": round(min(latencies), 3),
-            "max": round(max(latencies), 3),
-            "p50": round(statistics.median(latencies), 3),
-            "p95": round(sorted(latencies)[int(len(latencies) * 0.95)], 3) if len(latencies) > 1 else latencies[0],
-            "p99": round(sorted(latencies)[int(len(latencies) * 0.99)], 3) if len(latencies) > 1 else latencies[0],
-            "stdev": round(statistics.stdev(latencies), 3) if len(latencies) > 1 else 0,
+        # Client E2E latency stats
+        "client_latency_ms": {
+            "mean": round(statistics.mean(client_latencies), 3),
+            "median": round(statistics.median(client_latencies), 3),
+            "min": round(min(client_latencies), 3),
+            "max": round(max(client_latencies), 3),
+            "p95": round(sorted(client_latencies)[int(len(client_latencies) * 0.95)], 3) if len(client_latencies) > 1 else client_latencies[0],
+        },
+        # Server-side pure compute stats
+        "server_ttft_ms": {
+            "mean": round(statistics.mean(server_ttft_vals), 3),
+            "median": round(statistics.median(server_ttft_vals), 3),
+            "min": round(min(server_ttft_vals), 3),
+            "max": round(max(server_ttft_vals), 3),
+        },
+        # HTTP overhead analysis
+        "http_overhead_ms": {
+            "mean": round(statistics.mean(http_overhead_vals), 3),
+            "median": round(statistics.median(http_overhead_vals), 3),
+        },
+        # Server throughput stats
+        "server_decode_tps": {
+            "mean": round(statistics.mean(server_decode_vals), 2) if server_decode_vals else 0,
+            "median": round(statistics.median(server_decode_vals), 2) if server_decode_vals else 0,
         },
         "raw": results,
     }
     
-    print(f"    Success: {agg['success_count']}/{total_requests}, "
-          f"Throughput: {agg['throughput_tps']} t/s, "
-          f"Latency(mean): {agg['latency_ms']['mean']}ms, "
-          f"P95: {agg['latency_ms']['p95']}ms")
+    # Print dual-timing summary
+    print(f"    Success: {agg['success_count']}/{total_requests}")
+    print(f"    Client E2E: mean={agg['client_latency_ms']['mean']}ms, p95={agg['client_latency_ms']['p95']}ms")
+    print(f"    Server TTFT: mean={agg['server_ttft_ms']['mean']}ms (pure compute)")
+    print(f"    HTTP Overhead: mean={agg['http_overhead_ms']['mean']}ms ({agg['http_overhead_ms']['mean']/agg['client_latency_ms']['mean']*100:.1f}%)")
+    print(f"    Decode TPS: mean={agg['server_decode_tps']['mean']}t/s")
+    print(f"    Total Throughput: {agg['throughput_tps']} t/s")
+    
     return agg
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Concurrent benchmark v2 for M50")
+    parser = argparse.ArgumentParser(description="Concurrent benchmark v3 for M50 (dual timing)")
     parser.add_argument("--url", default="http://127.0.0.1:8080", help="llama-server URL")
     parser.add_argument("--prompts", default="prompts/benchmark_prompts.json", help="Prompts JSON")
-    parser.add_argument("--output", default="results/concurrent.json", help="Output JSON")
+    parser.add_argument("--output", default="results/concurrent_v3.json", help="Output JSON")
     parser.add_argument("--no-warmup", action="store_true", help="Skip concurrent warmup")
     args = parser.parse_args()
     
-    # Fetch model info from server
+    # Fetch model info
     print("Fetching model info from server...")
     model_info = get_model_info(args.url)
     print(f"  Model: {model_info.get('model_name', 'unknown')}")
@@ -204,7 +266,8 @@ def main():
     ]
     
     print("\n========================================")
-    print("  Concurrent Benchmark v2 Starting")
+    print("  Concurrent Benchmark v3 Starting")
+    print("  [Dual Timing: Client E2E + Server Compute]")
     print(f"  Target: {args.url}")
     print("========================================\n")
     
@@ -224,7 +287,7 @@ def main():
         time.sleep(2)
     
     output = {
-        "benchmark": "concurrent",
+        "benchmark": "concurrent_v3_dual_timing",
         "url": args.url,
         "model": model_info.get("model_name", "unknown"),
         "model_props": model_info,
@@ -239,13 +302,19 @@ def main():
     print(f"  Results saved to {args.output}")
     print("========================================")
     
-    print("\nThroughput Summary:")
-    print(f"{'Scenario':<25} {'Conc':>5} {'Out':>5} {'Succ%':>7} {'Thruput(t/s)':>14} {'LatMean(ms)':>13} {'LatP95(ms)':>12}")
+    # Summary table with dual timings
+    print("\nDual-Timing Summary (Client E2E | Server Compute):")
+    print(f"{'Scenario':<25} {'Conc':>4} {'Client(ms)':>12} {'Server(ms)':>12} {'Overhead':>10} {'Decode(t/s)':>12}")
     print("-" * 90)
     for r in all_results:
-        print(f"{r['scenario_id']:<25} {r['concurrency']:>5} {r['n_predict']:>5} "
-              f"{r['success_rate']*100:>6.1f}% {r['throughput_tps']:>14.1f} "
-              f"{r['latency_ms']['mean']:>13.1f} {r['latency_ms']['p95']:>12.1f}")
+        if r.get('client_latency_ms'):
+            client_mean = r['client_latency_ms']['mean']
+            server_mean = r['server_ttft_ms']['mean']
+            overhead_pct = (client_mean - server_mean) / client_mean * 100 if client_mean > 0 else 0
+            decode_tps = r.get('server_decode_tps', {}).get('mean', 0)
+            print(f"{r['scenario_id']:<25} {r['concurrency']:>4} "
+                  f"{client_mean:>12.1f} {server_mean:>12.1f} "
+                  f"{overhead_pct:>9.1f}% {decode_tps:>12.1f}")
 
 
 if __name__ == "__main__":
