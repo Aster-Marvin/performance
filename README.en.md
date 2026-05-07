@@ -1,3 +1,5 @@
+English  |  [简体中文](./README.md) 
+
 # M50 Performance Benchmark Suite
 
 This repository provides a standardized benchmarking suite for the **Houmo M50** accelerator using the **Qwen3** model. It covers six dimensions: Latency, Throughput, Concurrency, Long Context, Stability, and Energy Efficiency.
