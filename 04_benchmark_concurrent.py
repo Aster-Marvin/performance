@@ -236,7 +236,7 @@ def main():
     parser = argparse.ArgumentParser(description="Concurrent benchmark v3 for M50 (dual timing)")
     parser.add_argument("--url", default="http://127.0.0.1:8080", help="llama-server URL")
     parser.add_argument("--prompts", default="prompts/benchmark_prompts.json", help="Prompts JSON")
-    parser.add_argument("--output", default="results/concurrent_v3.json", help="Output JSON")
+    parser.add_argument("--output", default="results/concurrent.json", help="Output JSON")
     parser.add_argument("--no-warmup", action="store_true", help="Skip concurrent warmup")
     args = parser.parse_args()
     

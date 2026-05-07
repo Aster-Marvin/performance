@@ -184,7 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description="Long-context benchmark v2 for M50 with server timings")
     parser.add_argument("--url", default="http://127.0.0.1:8080", help="llama-server URL")
     parser.add_argument("--prompts", default="prompts/benchmark_prompts.json", help="Prompts JSON")
-    parser.add_argument("--output", default="results/context_v2.json", help="Output JSON")
+    parser.add_argument("--output", default="results/context.json", help="Output JSON")
     args = parser.parse_args()
     
     print("Fetching model info from server...")

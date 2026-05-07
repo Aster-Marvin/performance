@@ -7,7 +7,7 @@
 ## 二、环境要求
 
 ### 硬件
-- 主机：Octeon平台
+- 主机：Octeon cn10x 8 Core @ 2500MHz, 16GB DDR平台
 - 加速卡：后摩M50 LQ50-24GB (24GB DDR, 2 Core @ 1400MHz)
 - PCIe：16.0 GT/s x 4lane
 
@@ -104,7 +104,6 @@ bash 02_monitor_m50.sh
 ./llama-server -m /path/to/qwen2.5-7b-q4_k_m.gguf \
   -c 32768 \
   --host 127.0.0.1 --port 8080 \
-  -ngl 99
 
 # 或使用后摩model-cli启动 (如果支持server模式)
 # ./bin/model-cli run ...
@@ -133,7 +132,7 @@ python3 05_benchmark_context.py --url http://127.0.0.1:8080 \
 ### Step 6: 稳定性测试
 ```bash
 # 先停止前面的server，以监控模式启动
-bash 06_stability_test.sh http://127.0.0.1:8080 3600
+bash 06_stability_test.sh --url http://127.0.0.1:8080 --duration 3600
 ```
 
 ### Step 7: 生成报告
@@ -142,7 +141,7 @@ python3 07_generate_report.py \
   --single results/single.json \
   --concurrent results/concurrent.json \
   --context results/context.json \
-  --monitor logs/m50_monitor.csv \
+  --monitor results/stability.json \
   --output report_m50_qwen2.5_7b.md
 ```
 
