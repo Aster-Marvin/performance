@@ -87,9 +87,6 @@
 ## 四、测试步骤总览
 
 ### Step 1: 环境检查与准备
-```bash
-bash 01_check_env.sh
-```
 - 检查M50卡状态
 - 检查模型文件存在性
 - 检查hm_smi可用性
@@ -98,15 +95,12 @@ bash 01_check_env.sh
 ### Step 2: 启动llama-server与监控
 ```bash
 # 终端1: 启动监控
-bash 02_monitor_m50.sh
+watch hm_smi -a
 
 # 终端2: 启动llama-server (根据实际路径调整)
 ./llama-server -m /path/to/qwen2.5-7b-q4_k_m.gguf \
-  -c 32768 \
-  --host 127.0.0.1 --port 8080 \
+  --port 8080 \
 
-# 或使用后摩model-cli启动 (如果支持server模式)
-# ./bin/model-cli run ...
 ```
 
 ### Step 3: 单序列基准测试
